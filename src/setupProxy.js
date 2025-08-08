@@ -7,7 +7,7 @@ module.exports = function (app) {
     createProxyMiddleware({
       target: "https://api.stlouisfed.org/fred", // include /fred in base
       changeOrigin: true,
-      pathRewrite: { "^/fred": "" }, // strip /fred from request
+      pathRewrite: { "^/fred": "/fred" }, // strip /fred from request
     })
   );
 

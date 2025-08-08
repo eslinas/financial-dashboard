@@ -82,6 +82,18 @@ const parseStooqCSV = (csv) => {
   return rows;
 };
 
+const IS_PAGES = window.location.hostname.endsWith("github.io");
+
+// Use real APIs on GitHub Pages, dev proxy locally
+const FRED_BASE  = IS_PAGES
+  ? "https://api.stlouisfed.org/fred/series/observations"
+  : "/fred/series/observations";
+
+const STOOQ_BASE = IS_PAGES
+  ? "https://stooq.com"
+  : "/stooq";
+
+
 export default function FinancialDashboard() {
   const [rsiData, setRsiData] = useState([]);
   const [russellData, setRussellData] = useState([]);
@@ -95,10 +107,10 @@ export default function FinancialDashboard() {
     if (fetchedRef.current) return;
     fetchedRef.current = true;
 
-    // RSI from S&P500 daily via Stooq
+    // S&P500 (RSI source)
     (async () => {
       try {
-        const csv = await fetchText("/stooq/q/d/l/?s=^spx&i=d");
+        const csv = await fetchText(`${STOOQ_BASE}/q/d/l/?s=${encodeURIComponent('^spx')}&i=d`);
         const rows = parseStooqCSV(csv);
         const rsi = computeRSIFromSeries(rows, "close", 14).slice(-100);
         setRsiData(rsi);
@@ -107,10 +119,10 @@ export default function FinancialDashboard() {
       }
     })();
 
-    // Russell 2000 via IWM (Stooq)
+    // IWM (Russell proxy)
     (async () => {
       try {
-        const csv = await fetchText("/stooq/q/d/l/?s=IWM.US&i=d");
+        const csv = await fetchText(`${STOOQ_BASE}/q/d/l/?s=IWM.US&i=d`);
         const rows = parseStooqCSV(csv).slice(-100);
         setRussellData(rows);
       } catch (e) {
@@ -121,10 +133,8 @@ export default function FinancialDashboard() {
 // 10Y yield from FRED
 (async () => {
   try {
-    const data = await fetchJSON(
-      `/fred/series/observations?series_id=DGS10&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`
-    );
-    setYieldData(parseFredSeries(data, "yield").slice(-100));
+const dgs10 = await fetchJSON(`${FRED_BASE}?series_id=DGS10&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+    setYieldData(parseFredSeries(dgs10, "yield").slice(-100));
   } catch (e) {
     setErrors((p) => [...p, `10Y Yield (FRED): ${e.message}`]);
   }
@@ -133,10 +143,8 @@ export default function FinancialDashboard() {
 // M2 from FRED
 (async () => {
   try {
-    const data = await fetchJSON(
-      `/fred/series/observations?series_id=M2SL&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`
-    );
-    setM2Data(parseFredSeries(data, "m2").slice(-100));
+    const m2 = await fetchJSON(`${FRED_BASE}?series_id=M2SL&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+    setM2Data(parseFredSeries(m2, "m2").slice(-100));
   } catch (e) {
     setErrors((p) => [...p, `M2 (FRED): ${e.message}`]);
   }
@@ -145,10 +153,8 @@ export default function FinancialDashboard() {
 // FFR from FRED
 (async () => {
   try {
-    const data = await fetchJSON(
-      `/fred/series/observations?series_id=FEDFUNDS&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`
-    );
-    setFFRData(parseFredSeries(data, "ffr").slice(-120));
+    const ffr = await fetchJSON(`${FRED_BASE}?series_id=FEDFUNDS&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+    setFFRData(parseFredSeries(ffr, "ffr").slice(-120));
   } catch (e) {
     setErrors((p) => [...p, `FFR (FRED): ${e.message}`]);
   }
