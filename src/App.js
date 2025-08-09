@@ -1,7 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import {
-  LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid
-} from "recharts";
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
 const fmtDate = (d) =>
   new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "2-digit" });
@@ -11,6 +9,7 @@ const fmtNum = (n) =>
 
 const FRED_API_KEY = "54e676f273ed135c59693e8d7401ec7f";
 
+// ---------- tooltip ----------
 const Tool = ({ active, payload, label, unit }) => {
   if (active && payload && payload.length) {
     const v = payload[0].value;
@@ -26,17 +25,47 @@ const Tool = ({ active, payload, label, unit }) => {
   return null;
 };
 
-const fetchJSON = async (url) => {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
-};
-const fetchText = async (url) => {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(await res.text());
-  return res.text();
+// ---------- env routing ----------
+const IS_PAGES = typeof window !== "undefined" && window.location.hostname.endsWith("github.io");
+
+// FRED can be called directly both locally (via proxy) and on Pages.
+const FRED_BASE = IS_PAGES
+  ? "https://api.stlouisfed.org/fred/series/observations"
+  : "/fred/series/observations";
+
+// Stooq: use local proxy in dev; on Pages use a read-only CORS proxy (r.jina.ai) to fetch the CSV.
+const stooqUrl = (symbol) =>
+  IS_PAGES
+    ? `https://r.jina.ai/http://stooq.com/q/d/l/?s=${symbol}&i=d`
+    : `/stooq/q/d/l/?s=${symbol}&i=d`;
+
+// ---------- fetch helpers (with simple retry + clearer errors) ----------
+const _fetch = async (url, toText) => {
+  const res = await fetch(url, { method: "GET" });
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status} ${res.statusText} – ${t.slice(0, 200)}`);
+  }
+  return toText ? res.text() : res.json();
 };
 
+const fetchJSON = async (url, tries = 2) => {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try { return await _fetch(url, false); } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("Failed to fetch JSON");
+};
+
+const fetchText = async (url, tries = 2) => {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try { return await _fetch(url, true); } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("Failed to fetch text");
+};
+
+// ---------- parsers ----------
 const parseFredSeries = (raw, key) => {
   const obs = raw?.observations || [];
   return obs
@@ -58,7 +87,6 @@ const computeRSIFromSeries = (rows, valueKey = "close", period = 14) => {
   let avgLoss = losses / period;
   let rs = avgLoss === 0 ? Infinity : avgGain / avgLoss;
   out.push({ rsi: 100 - 100 / (1 + rs), idx: period });
-
   for (let i = period + 1; i < closes.length; i++) {
     const ch = closes[i] - closes[i - 1];
     const gain = Math.max(ch, 0);
@@ -71,6 +99,7 @@ const computeRSIFromSeries = (rows, valueKey = "close", period = 14) => {
   return out.map((pt) => ({ date: rows[pt.idx].date, rsi: pt.rsi }));
 };
 
+// Stooq CSV: date,open,high,low,close,volume
 const parseStooqCSV = (csv) => {
   const lines = csv.trim().split(/\r?\n/);
   if (lines.length < 2) return [];
@@ -81,18 +110,6 @@ const parseStooqCSV = (csv) => {
   rows.sort((a, b) => new Date(a.date) - new Date(b.date));
   return rows;
 };
-
-const IS_PAGES = window.location.hostname.endsWith("github.io");
-
-// Use real APIs on GitHub Pages, dev proxy locally
-const FRED_BASE  = IS_PAGES
-  ? "https://api.stlouisfed.org/fred/series/observations"
-  : "/fred/series/observations";
-
-const STOOQ_BASE = IS_PAGES
-  ? "https://stooq.com"
-  : "/stooq";
-
 
 export default function FinancialDashboard() {
   const [rsiData, setRsiData] = useState([]);
@@ -107,67 +124,73 @@ export default function FinancialDashboard() {
     if (fetchedRef.current) return;
     fetchedRef.current = true;
 
-    // S&P500 (RSI source)
+    // RSI from S&P 500 (Stooq)
     (async () => {
       try {
-        const csv = await fetchText(`${STOOQ_BASE}/q/d/l/?s=${encodeURIComponent('^spx')}&i=d`);
+        const csv = await fetchText(stooqUrl("^spx"));
         const rows = parseStooqCSV(csv);
         const rsi = computeRSIFromSeries(rows, "close", 14).slice(-100);
         setRsiData(rsi);
       } catch (e) {
-        setErrors((p) => [...p, `RSI (S&P500 via Stooq): ${e.message}`]);
+        setErrors((p) => [...p, `RSI (S&P500 via Stooq): ${String(e)}`]);
       }
     })();
 
-    // IWM (Russell proxy)
+    // Russell via IWM (Stooq)
     (async () => {
       try {
-        const csv = await fetchText(`${STOOQ_BASE}/q/d/l/?s=IWM.US&i=d`);
+        const csv = await fetchText(stooqUrl("IWM.US"));
         const rows = parseStooqCSV(csv).slice(-100);
         setRussellData(rows);
       } catch (e) {
-        setErrors((p) => [...p, `IWM (Stooq): ${e.message}`]);
+        setErrors((p) => [...p, `IWM (Stooq): ${String(e)}`]);
       }
     })();
 
-// 10Y yield from FRED
-(async () => {
-  try {
-const dgs10 = await fetchJSON(`${FRED_BASE}?series_id=DGS10&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
-    setYieldData(parseFredSeries(dgs10, "yield").slice(-100));
-  } catch (e) {
-    setErrors((p) => [...p, `10Y Yield (FRED): ${e.message}`]);
-  }
-})();
+    // 10Y (FRED)
+    (async () => {
+      try {
+        const dgs10 = await fetchJSON(`${FRED_BASE}?series_id=DGS10&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+        setYieldData(parseFredSeries(dgs10, "yield").slice(-100));
+      } catch (e) {
+        setErrors((p) => [...p, `10Y Yield (FRED): ${String(e)}`]);
+      }
+    })();
 
-// M2 from FRED
-(async () => {
-  try {
-    const m2 = await fetchJSON(`${FRED_BASE}?series_id=M2SL&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
-    setM2Data(parseFredSeries(m2, "m2").slice(-100));
-  } catch (e) {
-    setErrors((p) => [...p, `M2 (FRED): ${e.message}`]);
-  }
-})();
+    // M2 (FRED)
+    (async () => {
+      try {
+        const m2 = await fetchJSON(`${FRED_BASE}?series_id=M2SL&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+        setM2Data(parseFredSeries(m2, "m2").slice(-100));
+      } catch (e) {
+        setErrors((p) => [...p, `M2 (FRED): ${String(e)}`]);
+      }
+    })();
 
-// FFR from FRED
-(async () => {
-  try {
-    const ffr = await fetchJSON(`${FRED_BASE}?series_id=FEDFUNDS&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
-    setFFRData(parseFredSeries(ffr, "ffr").slice(-120));
-  } catch (e) {
-    setErrors((p) => [...p, `FFR (FRED): ${e.message}`]);
-  }
-})();
+    // FFR (FRED)
+    (async () => {
+      try {
+        const ffr = await fetchJSON(`${FRED_BASE}?series_id=FEDFUNDS&observation_start=2015-01-01&api_key=${FRED_API_KEY}&file_type=json`);
+        setFFRData(parseFredSeries(ffr, "ffr").slice(-120));
+      } catch (e) {
+        setErrors((p) => [...p, `FFR (FRED): ${String(e)}`]);
+      }
+    })();
   }, []);
 
   return (
     <div className="p-8">
       <h1 className="text-2xl font-bold mb-4">📈 Financial Dashboard</h1>
+
       {errors.length > 0 && (
-        <div style={{ color: "red" }}>
+        <div style={{ color: "red", marginBottom: 12 }}>
           <strong>Errors:</strong>
           <ul>{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+          {IS_PAGES && (
+            <div style={{ fontSize: 12, opacity: 0.8, marginTop: 6 }}>
+              Tip: If FRED still says “Failed to fetch”, try disabling ad/privacy blockers for github.io or open in an incognito window.
+            </div>
+          )}
         </div>
       )}
 
